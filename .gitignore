@@ -8,5 +8,6 @@ data/
 
 .local-deps/
 .npm-cache/
+.vscode/
 
 
