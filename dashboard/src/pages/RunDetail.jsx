@@ -9,7 +9,6 @@ import {
 import { NavLink, useParams } from "react-router-dom";
 import { request } from "../api";
 import { formatPercent, formatTimestamp } from "../utils/format";
-import ReviewForm from "../components/ReviewForm";
 import {
   Badge,
   EmptyState,
@@ -247,7 +246,6 @@ export default function RunDetail() {
                         </div>
                       </div>
                     )}
-                    <ReviewForm runId={id} record={record} onSaved={load} />
                   </details>
                 ))}
               </div>

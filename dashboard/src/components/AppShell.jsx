@@ -1,8 +1,6 @@
 import { useState } from "react";
 import {
-  Activity,
   ArrowUpRight,
-  ChartNoAxesCombined,
   CircleHelp,
   Cpu,
   Database,
@@ -10,7 +8,6 @@ import {
   ListChecks,
   Menu,
   Play,
-  ScrollText,
   Settings,
   ShieldCheck,
 } from "lucide-react";
@@ -22,8 +19,6 @@ const navigation = [
   ["/cases", "Test cases", ListChecks],
   ["/datasets", "Datasets", Database],
   ["/models", "Models", Cpu],
-  ["/reports", "Reports", ChartNoAxesCombined],
-  ["/activity", "Audit activity", ScrollText],
   ["/settings", "Settings", Settings],
 ];
 

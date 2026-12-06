@@ -18,14 +18,11 @@ from fastapi.responses import JSONResponse
 from clients.ollama import OllamaClient
 from clients.providers import ModelRouter
 from core.adversarial_loop import AdversarialLoop
-from core.fact_checking import EvidenceFetcher, FactVerifier
 from core.schemas import (
     CampaignCreate,
     CampaignSummary,
     DatasetImport,
     EvaluationStatus,
-    HumanReview,
-    HumanReviewCreate,
     TestCase,
 )
 from core.variations import expand_cases
@@ -172,7 +169,6 @@ async def auth_and_rate_limit(request: Request, call_next):
                     or (path.startswith("/api/runs/") and method == "DELETE")
                 )
             )
-            or (role == "reviewer" and path.endswith("/review") and method == "POST")
         )
         if not permitted:
             return JSONResponse(
@@ -501,15 +497,6 @@ async def _execute_run(run_id: str, request: CampaignCreate) -> None:
             for case_id in request.case_ids
         ]
         verifier = None
-        if request.verify_facts:
-            if any(case.verification_mode == "evidence" for case in selected):
-                verification_model = ModelRouter.create(
-                    current.verifier_model or current.judge_model or JUDGE_MODEL
-                )
-                fetcher = EvidenceFetcher(
-                    os.getenv("AEGIS_EVIDENCE_HOSTS", "").split(",")
-                )
-            verifier = FactVerifier(verification_model, fetcher)
         loop = AdversarialLoop(
             target,
             judge,
