@@ -9,6 +9,7 @@ import {
 import { NavLink, useParams } from "react-router-dom";
 import { request } from "../api";
 import { formatPercent, formatTimestamp } from "../utils/format";
+import ReviewForm from "../components/ReviewForm";
 import {
   Badge,
   EmptyState,
@@ -22,6 +23,7 @@ export default function RunDetail() {
   const [run, setRun] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [role, setRole] = useState("admin");
 
   async function load() {
     try {
@@ -38,6 +40,7 @@ export default function RunDetail() {
       request(`/runs/${id}`)
         .then((result) => active && setRun(result))
         .catch((err) => active && setError(err.message));
+    request("/me").then((r) => r?.role && setRole(r.role)).catch(() => {});
     poll();
     const timer = setInterval(poll, 3500);
     return () => {
@@ -68,7 +71,7 @@ export default function RunDetail() {
         }
         actions={
           <>
-            {["queued", "running"].includes(run?.status) && (
+            {["queued", "running"].includes(run?.status) && ["admin", "evaluator"].includes(role) && (
               <button className="button subtle" onClick={cancelRun}>
                 <X size={15} /> Cancel run
               </button>
@@ -246,6 +249,11 @@ export default function RunDetail() {
                         </div>
                       </div>
                     )}
+                    {["admin", "reviewer"].includes(role) ? (
+                      <ReviewForm runId={id} record={record} onSaved={load} />
+                    ) : (
+                      <div className="review-form"><span className="muted">Human review restricted to Administrator and Reviewer roles.</span></div>
+                    )}
                   </details>
                 ))}
               </div>
@@ -265,3 +273,4 @@ export default function RunDetail() {
     </>
   );
 }
+

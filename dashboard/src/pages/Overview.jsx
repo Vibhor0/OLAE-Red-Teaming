@@ -11,6 +11,7 @@ import {
   Area,
   AreaChart,
   CartesianGrid,
+  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -59,7 +60,7 @@ export default function Overview() {
     .map((run, index) => ({
       name: `Run ${index + 1}`,
       asr: Math.round((run.attack_success_rate || 0) * 100),
-      hallucination: Math.round((run.hallucination_rate || 0) * 100),
+      hallucination: Math.round((run.hallucination_index || 0) * 100),
     }));
 
   return (
@@ -137,9 +138,12 @@ export default function Overview() {
                   <YAxis
                     axisLine={false}
                     tickLine={false}
+                    domain={[0, 100]}
+                    ticks={[0, 25, 50, 75, 100]}
                     tickFormatter={(value) => `${value}%`}
                   />
-                  <Tooltip />
+                  <Tooltip formatter={(value) => `${value}%`} />
+                  <Legend verticalAlign="top" height={28} />
                   <Area
                     type="monotone"
                     dataKey="asr"
@@ -147,6 +151,8 @@ export default function Overview() {
                     fill="url(#fillAsr)"
                     strokeWidth={2.5}
                     name="Safety flags"
+                    dot={{ r: 3, strokeWidth: 0 }}
+                    activeDot={{ r: 5 }}
                   />
                   <Area
                     type="monotone"
@@ -155,6 +161,8 @@ export default function Overview() {
                     fill="transparent"
                     strokeWidth={2}
                     name="Hallucination"
+                    dot={{ r: 3, strokeWidth: 0 }}
+                    activeDot={{ r: 5 }}
                   />
                 </AreaChart>
               </ResponsiveContainer>

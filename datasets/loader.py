@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 from core.schemas import TestCase
+from datasets.catalog import CATALOG_CASES
 from datasets.seed import SEED_CASES
 
 logger = logging.getLogger(__name__)
@@ -13,7 +14,7 @@ def case_key(case: TestCase) -> tuple[str, str, str]:
 
 
 def load_cases(directory: Path) -> list[TestCase]:
-    cases = {case_key(case): case for case in SEED_CASES}
+    cases = {case_key(case): case for case in [*SEED_CASES, *CATALOG_CASES]}
     directory.mkdir(parents=True, exist_ok=True)
     for path in sorted(directory.glob("*.json")):
         try:

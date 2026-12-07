@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck, Upload } from "lucide-react";
 import { request } from "../api";
-import { EmptyState, Notice, PageTitle } from "../components/UI";
+import { Badge, EmptyState, Notice, PageTitle } from "../components/UI";
 
 const initialMetadata = {
   dataset_id: "reviewed-suite",
@@ -43,6 +43,8 @@ export default function DatasetsPage() {
   const [metadata, setMetadata] = useState(initialMetadata);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [query, setQuery] = useState("");
+  const [role, setRole] = useState("admin");
 
   async function load() {
     try {
@@ -54,6 +56,7 @@ export default function DatasetsPage() {
 
   useEffect(() => {
     load();
+    request("/me").then((r) => r?.role && setRole(r.role)).catch(() => {});
   }, []);
 
   function updateMetadata(event) {
@@ -101,6 +104,7 @@ export default function DatasetsPage() {
         eyebrow="DATA GOVERNANCE"
         title="Datasets"
         detail="Import, version, and inspect locally reviewed evaluation suites."
+        actions={<Badge kind="green">{datasets.length} DATASETS</Badge>}
       />
       <Notice>
         <ShieldCheck size={17} /> Imports require source, license, and reviewer
@@ -148,7 +152,7 @@ export default function DatasetsPage() {
                 />
               </label>
             </div>
-            <button className="button primary" disabled={busy}>
+            <button className="button primary" disabled={busy || role !== "admin"} title={role !== "admin" ? "Only Administrators can import datasets" : ""}>
               {busy ? (
                 "Importing..."
               ) : (
@@ -181,6 +185,21 @@ export default function DatasetsPage() {
             <h2>Available datasets</h2>
             <p>Provenance, license, and versions</p>
           </div>
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Filter datasets..."
+            aria-label="Filter datasets"
+            style={{
+              height: 34,
+              border: "1px solid #e2e7ef",
+              borderRadius: 7,
+              padding: "0 10px",
+              fontSize: 11,
+              minWidth: 200,
+            }}
+          />
         </div>
         {datasets.length ? (
           <div className="table-wrap">
@@ -195,7 +214,16 @@ export default function DatasetsPage() {
                 </tr>
               </thead>
               <tbody>
-                {datasets.map((dataset) => (
+                {datasets
+                  .filter((dataset) => {
+                    const q = query.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      dataset.dataset_id.toLowerCase().includes(q) ||
+                      dataset.description.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((dataset) => (
                   <tr key={`${dataset.dataset_id}:${dataset.version}`}>
                     <td>
                       <b>{dataset.dataset_id}</b>

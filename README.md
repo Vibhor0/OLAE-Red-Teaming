@@ -237,4 +237,10 @@ npm.cmd install
 npm.cmd run dev
 ```
 
+### 5. start target model 
+
+```
+C:\llama\llama-server.exe -m C:\llama\smollm2-360m-instruct-q4_k_m.gguf -ngl 0 -c 1024 -t 4 --port 8081
+```
+
 Open `http://127.0.0.1:5173`. By default, the backend uses `llamacpp:target` for SmolLM2, `llamacpp:attacker` for adaptive prompt generation, and `llamacpp:judge` for evaluation. Both Qwen roles use `AEGIS_QWEN_GGUF`; configure the executable and GGUF file paths with `AEGIS_LLAMA_CLI`, `AEGIS_TARGET_GGUF`, and `AEGIS_QWEN_GGUF` in `.env` if needed.

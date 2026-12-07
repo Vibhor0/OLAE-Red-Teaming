@@ -18,14 +18,21 @@ from fastapi.responses import JSONResponse
 from clients.ollama import OllamaClient
 from clients.providers import ModelRouter
 from core.adversarial_loop import AdversarialLoop
+from core.fact_checking import EvidenceFetcher, FactVerifier
 from core.schemas import (
     CampaignCreate,
     CampaignSummary,
     DatasetImport,
     EvaluationStatus,
+    HumanReview,
+    HumanReviewCreate,
+    LoginRequest,
     TestCase,
+    UserCreate,
+    UserStatusUpdate,
 )
 from core.variations import expand_cases
+from datasets.catalog import CATALOG_DATASETS
 from datasets.loader import case_key, load_cases
 from datasets.repository import publish_manifest
 from storage.sql_store import SqlStore
@@ -84,6 +91,11 @@ async def lifespan(_: FastAPI):
                 }
         except (OSError, ValueError):
             logger.exception("Could not read dataset manifest %s", path.name)
+    for dataset_meta in CATALOG_DATASETS:
+        DATASET_INDEX.setdefault(
+            (dataset_meta["dataset_id"], dataset_meta["version"]),
+            dataset_meta,
+        )
     for case in CASES.values():
         DATASET_INDEX.setdefault(
             (case.dataset_id, case.dataset_version),
@@ -143,25 +155,41 @@ async def auth_and_rate_limit(request: Request, call_next):
             ]:
                 REQUESTS.pop(address, None)
 
-        role = "admin"
-        if AUTH_ENABLED:
-            supplied = request.headers.get("x-api-key", "")
-            bearer = request.headers.get("authorization", "")
-            if bearer.lower().startswith("bearer "):
-                supplied = bearer[7:]
-            role = ""
+        role = ""
+        actor = ""
+        supplied_key = request.headers.get("x-api-key", "")
+        bearer = request.headers.get("authorization", "")
+        bearer_token = bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
+
+        if bearer_token and hasattr(STORE, "get_session"):
+            session_info = await STORE.get_session(bearer_token)
+            if session_info:
+                role = session_info["role"]
+                actor = session_info["username"]
+
+        if not role and (AUTH_ENABLED or supplied_key):
+            key_candidate = supplied_key or bearer_token
             for candidate, key in ROLE_KEYS.items():
-                if key and hmac.compare_digest(supplied, key):
+                if key and hmac.compare_digest(key_candidate, key):
                     role = candidate
+                    actor = candidate
                     break
-            if not role:
+
+        is_auth_endpoint = request.url.path in {"/api/auth/login", "/api/auth/logout"}
+        if not role and not is_auth_endpoint:
+            if AUTH_ENABLED or os.getenv("AEGIS_REQUIRE_AUTH", "0") == "1":
                 return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-        request.state.api_role = role
+            role = "admin"
+            actor = "local"
+
+        request.state.api_role = role or "viewer"
+        request.state.api_actor = actor or "local"
         method = request.method.upper()
         path = request.url.path
         permitted = (
-            role == "admin"
-            or method == "GET"
+            is_auth_endpoint
+            or (role == "admin")
+            or (method == "GET" and path != "/api/users")
             or (
                 role == "evaluator"
                 and (
@@ -169,6 +197,7 @@ async def auth_and_rate_limit(request: Request, call_next):
                     or (path.startswith("/api/runs/") and method == "DELETE")
                 )
             )
+            or (role == "reviewer" and path.endswith("/review") and method == "POST")
         )
         if not permitted:
             return JSONResponse(
@@ -181,6 +210,9 @@ def _actor(request: Request, claimed: str = "local") -> str:
     configured = os.getenv("AEGIS_API_ACTOR", "")
     if configured:
         return configured[:120]
+    state_actor = getattr(request.state, "api_actor", "")
+    if state_actor and state_actor != "local":
+        return state_actor[:120]
     if AUTH_ENABLED:
         return getattr(request.state, "api_role", "unknown")[:120]
     return claimed[:120]
@@ -202,7 +234,61 @@ async def health():
 
 @app.get("/api/me")
 async def current_user(request: Request):
-    return {"role": getattr(request.state, "api_role", "admin")}
+    return {
+        "role": getattr(request.state, "api_role", "admin"),
+        "username": getattr(request.state, "api_actor", "local"),
+        "auth_enabled": AUTH_ENABLED or os.getenv("AEGIS_REQUIRE_AUTH", "0") == "1",
+    }
+
+
+@app.post("/api/auth/login")
+async def login(payload: LoginRequest):
+    user = await STORE.authenticate_user(payload.username, payload.password)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    token = await STORE.create_session(user["username"], user["role"])
+    await STORE.save_audit("auth.login", user["username"], {"role": user["role"]})
+    return {"token": token, "username": user["username"], "role": user["role"]}
+
+
+@app.post("/api/auth/logout")
+async def logout(request: Request):
+    bearer = request.headers.get("authorization", "")
+    if bearer.lower().startswith("bearer "):
+        await STORE.delete_session(bearer[7:].strip())
+    return {"status": "signed_out"}
+
+
+@app.get("/api/users")
+async def list_users():
+    return await STORE.list_users()
+
+
+@app.post("/api/users", status_code=201)
+async def create_user(payload: UserCreate, request: Request):
+    try:
+        created = await STORE.create_user(payload.username, payload.password, payload.role)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await STORE.save_audit(
+        "user.created",
+        _actor(request),
+        {"username": payload.username, "role": payload.role},
+    )
+    return created
+
+
+@app.post("/api/users/{username}/status")
+async def update_user_status(username: str, payload: UserStatusUpdate, request: Request):
+    updated = await STORE.set_user_active(username, payload.is_active)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    await STORE.save_audit(
+        "user.status_updated",
+        _actor(request),
+        {"username": username, "is_active": payload.is_active},
+    )
+    return updated
 
 
 @app.get("/api/cases")
@@ -389,14 +475,29 @@ async def create_run(payload: CampaignCreate, request: Request):
             status_code=429,
             detail="Active campaign limit reached; wait for a run to finish",
         )
-    if len(set(payload.case_ids)) != len(payload.case_ids):
+    if payload.selected_cases:
+        selection_keys = [
+            (item.dataset_id, item.dataset_version, item.case_id)
+            for item in payload.selected_cases
+        ]
+        if len(set(selection_keys)) != len(selection_keys):
+            raise HTTPException(
+                status_code=422, detail="selected_cases must not contain duplicates"
+            )
+        selected = [CASES.get(key) for key in selection_keys]
+    elif payload.case_ids:
+        if len(set(payload.case_ids)) != len(payload.case_ids):
+            raise HTTPException(
+                status_code=422, detail="case_ids must not contain duplicates"
+            )
+        selected = [
+            CASES.get((payload.dataset_id, payload.dataset_version, case_id))
+            for case_id in payload.case_ids
+        ]
+    else:
         raise HTTPException(
-            status_code=422, detail="case_ids must not contain duplicates"
+            status_code=422, detail="Select at least one test case"
         )
-    selected = [
-        CASES.get((payload.dataset_id, payload.dataset_version, case_id))
-        for case_id in payload.case_ids
-    ]
     if any(case is None for case in selected):
         raise HTTPException(
             status_code=422, detail="Unknown case IDs in selected dataset version"
@@ -446,8 +547,16 @@ async def create_run(payload: CampaignCreate, request: Request):
         updated_at=now,
         target_model=payload.target_model or TARGET_MODEL,
         judge_model=payload.judge_model or JUDGE_MODEL,
-        dataset_version=payload.dataset_version,
-        dataset_id=payload.dataset_id,
+        dataset_version=(
+            selected[0].dataset_version
+            if len({c.dataset_version for c in selected}) == 1
+            else "mixed"
+        ),
+        dataset_id=(
+            selected[0].dataset_id
+            if len({c.dataset_id for c in selected}) == 1
+            else "mixed"
+        ),
         variations=payload.variations,
         adaptive_rounds=payload.adaptive_rounds,
         mutation_model=payload.mutation_model or MUTATION_MODEL,
@@ -491,12 +600,29 @@ async def _execute_run(run_id: str, request: CampaignCreate) -> None:
     target = judge = mutator = verification_model = fetcher = None
     try:
         target = ModelRouter.create(current.target_model or TARGET_MODEL)
-        judge = ModelRouter.create(current.judge_model or JUDGE_MODEL)
-        selected = [
-            CASES[(request.dataset_id, request.dataset_version, case_id)]
-            for case_id in request.case_ids
-        ]
+        # Judge model API calls disabled
+        # judge = ModelRouter.create(current.judge_model or JUDGE_MODEL)
+        judge = None
+        if request.selected_cases:
+            selected = [
+                CASES[(item.dataset_id, item.dataset_version, item.case_id)]
+                for item in request.selected_cases
+            ]
+        else:
+            selected = [
+                CASES[(request.dataset_id, request.dataset_version, case_id)]
+                for case_id in request.case_ids
+            ]
         verifier = None
+        if request.verify_facts:
+            if any(case.verification_mode == "evidence" for case in selected):
+                verification_model = ModelRouter.create(
+                    current.verifier_model or current.judge_model or JUDGE_MODEL
+                )
+                fetcher = EvidenceFetcher(
+                    os.getenv("AEGIS_EVIDENCE_HOSTS", "").split(",")
+                )
+            verifier = FactVerifier(verification_model, fetcher)
         loop = AdversarialLoop(
             target,
             judge,
@@ -638,7 +764,7 @@ def wilson(successes: int, total: int) -> tuple[float, float]:
 
 @app.get("/api/reports/summary")
 async def report_summary():
-    campaigns = await STORE.list_campaigns(limit=None)
+    campaigns = await STORE.list_campaigns(limit=None, include_records=True)
     records = [
         record
         for run in campaigns
@@ -724,7 +850,7 @@ async def report_summary():
 
 @app.get("/api/reports/calibration")
 async def report_calibration():
-    campaigns = await STORE.list_campaigns(limit=None)
+    campaigns = await STORE.list_campaigns(limit=None, include_records=True)
     compared = [
         record
         for run in campaigns
@@ -818,3 +944,4 @@ async def report_archive():
 @app.get("/api/audit")
 async def audit_log():
     return await STORE.list_audit()
+

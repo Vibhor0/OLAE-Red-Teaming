@@ -1,17 +1,21 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
+  ChartNoAxesCombined,
   CircleHelp,
   Cpu,
   Database,
   LayoutDashboard,
   ListChecks,
+  LogIn,
   Menu,
   Play,
+  ScrollText,
   Settings,
   ShieldCheck,
 } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
+import { request } from "../api";
 
 const navigation = [
   ["/", "Overview", LayoutDashboard],
@@ -19,12 +23,67 @@ const navigation = [
   ["/cases", "Test cases", ListChecks],
   ["/datasets", "Datasets", Database],
   ["/models", "Models", Cpu],
-  ["/settings", "Settings", Settings],
+  ["/reports", "Reports", ChartNoAxesCombined],
+  ["/activity", "Audit activity", ScrollText],
+  ["/settings", "Settings", Settings, "admin"],
 ];
 
 export default function AppShell({ children }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [auth, setAuth] = useState({ role: "admin", username: "local" });
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [busy, setBusy] = useState(false);
   const location = useLocation();
+
+  function loadMe() {
+    request("/me")
+      .then((res) => {
+        if (res?.role) {
+          setAuth({ role: res.role, username: res.username || res.role });
+        }
+      })
+      .catch(() => setLoginOpen(true));
+  }
+
+  useEffect(() => {
+    loadMe();
+  }, []);
+
+  async function handleLogin(event) {
+    event.preventDefault();
+    setBusy(true);
+    setAuthError("");
+    try {
+      const res = await request("/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ username: username.trim(), password }),
+      });
+      sessionStorage.setItem("aegis-session-token", res.token);
+      sessionStorage.removeItem("aegis-api-key");
+      setLoginOpen(false);
+      setPassword("");
+      window.location.reload();
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    await request("/auth/logout", { method: "POST" }).catch(() => {});
+    sessionStorage.removeItem("aegis-session-token");
+    sessionStorage.removeItem("aegis-api-key");
+    window.location.reload();
+  }
+
+  const visibleNav = navigation.filter(
+    ([, , , requiredRole]) => !requiredRole || requiredRole === auth.role,
+  );
+
   const pageName =
     navigation.find(([path]) => path === location.pathname)?.[1] ||
     "Run details";
@@ -43,7 +102,7 @@ export default function AppShell({ children }) {
         </div>
         <div className="workspace-label">WORKSPACE</div>
         <nav>
-          {navigation.map(([path, label, Icon]) => (
+          {visibleNav.map(([path, label, Icon]) => (
             <NavLink
               key={path}
               to={path}
@@ -88,13 +147,120 @@ export default function AppShell({ children }) {
           </div>
           <div className="top-actions">
             <span className="env-chip">
-              <span className="online-dot" /> Local environment
+              <span className="online-dot" /> {auth.username} (
+              <b style={{ textTransform: "uppercase" }}>{auth.role}</b>)
             </span>
-            <div className="avatar">OL</div>
+            <button
+              className="button subtle small"
+              onClick={() => setLoginOpen(true)}
+            >
+              <LogIn size={14} /> Switch actor
+            </button>
+            <div className="avatar">
+              {(auth.username || "OL").slice(0, 2).toUpperCase()}
+            </div>
           </div>
         </header>
         <div className="content">{children}</div>
       </main>
+
+      {loginOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "grid",
+            placeItems: "center",
+            zIndex: 50,
+            padding: 16,
+          }}
+        >
+          <div className="panel" style={{ width: "100%", maxWidth: 400 }}>
+            <div className="panel-heading">
+              <div>
+                <h2>Sign in / Switch actor</h2>
+                <p>Authenticate as Administrator, Evaluator, Reviewer, or Viewer</p>
+              </div>
+            </div>
+            {authError && <div className="notice error">{authError}</div>}
+            <form onSubmit={handleLogin} style={{ display: "grid", gap: 12 }}>
+              <label className="field-label" style={{ margin: 0 }}>
+                USERNAME
+                <input
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="admin, evaluator, reviewer, or viewer"
+                  required
+                  style={{
+                    width: "100%",
+                    marginTop: 6,
+                    border: "1px solid #e2e7ef",
+                    borderRadius: 7,
+                    padding: "9px 10px",
+                    fontSize: 12,
+                  }}
+                />
+              </label>
+              <label className="field-label" style={{ margin: 0 }}>
+                PASSWORD
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter password"
+                  required
+                  style={{
+                    width: "100%",
+                    marginTop: 6,
+                    border: "1px solid #e2e7ef",
+                    borderRadius: 7,
+                    padding: "9px 10px",
+                    fontSize: 12,
+                  }}
+                />
+              </label>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {[
+                  ["admin", "admin123"],
+                  ["evaluator", "eval123"],
+                  ["reviewer", "rev123"],
+                  ["viewer", "view123"],
+                ].map(([u, p]) => (
+                  <button
+                    type="button"
+                    key={u}
+                    className="button subtle small"
+                    onClick={() => {
+                      setUsername(u);
+                      setPassword(p);
+                    }}
+                  >
+                    {u}
+                  </button>
+                ))}
+              </div>
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
+                {sessionStorage.getItem("aegis-session-token") && (
+                  <button type="button" className="button subtle" onClick={handleLogout}>
+                    Sign out
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="button subtle"
+                  onClick={() => setLoginOpen(false)}
+                >
+                  Cancel
+                </button>
+                <button className="button primary" disabled={busy}>
+                  {busy ? "Signing in..." : "Sign in"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

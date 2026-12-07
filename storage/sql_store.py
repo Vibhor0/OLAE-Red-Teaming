@@ -1,10 +1,14 @@
 from collections import defaultdict
 import asyncio
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import os
+import secrets
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import DateTime, Integer, JSON, String, UniqueConstraint, delete, select
+from sqlalchemy import Boolean, DateTime, Integer, JSON, String, UniqueConstraint, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -43,6 +47,47 @@ class AuditRow(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
     )
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+
+class UserRow(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    role: Mapped[str] = mapped_column(String(20))
+    password_hash: Mapped[str] = mapped_column(String(256))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class SessionRow(Base):
+    __tablename__ = "sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(String(80), index=True)
+    role: Mapped[str] = mapped_column(String(20))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+def hash_password(password: str, salt: bytes | None = None) -> str:
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1)
+    return f"{salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        salt_hex, digest_hex = stored_hash.split("$", 1)
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(digest_hex)
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1)
+        return hmac.compare_digest(actual, expected)
+    except Exception:
+        return False
 
 
 class SqlStore:
@@ -88,6 +133,7 @@ class SqlStore:
         await asyncio.to_thread(migrate)
         await self.rehydrate_legacy_campaigns()
         await self.mark_interrupted_runs()
+        await self.ensure_default_users()
 
     async def rehydrate_legacy_campaigns(self) -> None:
         async with self.sessions.begin() as session:
@@ -322,7 +368,7 @@ class SqlStore:
             return payload
 
     async def list_campaigns(
-        self, limit: int | None = 100, offset: int = 0
+        self, limit: int | None = 100, offset: int = 0, include_records: bool = False
     ) -> list[dict[str, Any]]:
         async with self.sessions() as session:
             statement = (
@@ -333,6 +379,8 @@ class SqlStore:
             if limit is not None:
                 statement = statement.limit(max(1, min(limit, 500)))
             campaigns = (await session.execute(statement)).scalars().all()
+            if not include_records:
+                return [dict(campaign.payload) | {"records": []} for campaign in campaigns]
             run_ids = [c.run_id for c in campaigns]
             rows = (
                 (
@@ -387,4 +435,126 @@ class SqlStore:
                 row.updated_at = datetime.now(timezone.utc)
 
     async def list_runs(self) -> list[dict[str, Any]]:
-        return await self.list_campaigns(limit=None)
+        return await self.list_campaigns(limit=None, include_records=True)
+
+    async def ensure_default_users(self) -> None:
+        if os.getenv("AEGIS_SEED_DEMO_USERS", "1") != "1":
+            return
+        defaults = (
+            ("admin", "admin", os.getenv("AEGIS_ADMIN_PASSWORD", "admin123")),
+            ("evaluator", "evaluator", os.getenv("AEGIS_EVALUATOR_PASSWORD", "eval123")),
+            ("reviewer", "reviewer", os.getenv("AEGIS_REVIEWER_PASSWORD", "rev123")),
+            ("viewer", "viewer", os.getenv("AEGIS_VIEWER_PASSWORD", "view123")),
+        )
+        async with self.sessions.begin() as session:
+            existing = set((await session.execute(select(UserRow.username))).scalars().all())
+            for username, role, password in defaults:
+                if username not in existing:
+                    session.add(
+                        UserRow(
+                            username=username,
+                            role=role,
+                            password_hash=hash_password(password),
+                            is_active=True,
+                        )
+                    )
+
+    async def create_user(self, username: str, password: str, role: str) -> dict[str, Any]:
+        async with self.sessions.begin() as session:
+            exists = (
+                await session.execute(select(UserRow).where(UserRow.username == username))
+            ).scalar_one_or_none()
+            if exists is not None:
+                raise ValueError("Username already exists")
+            user = UserRow(
+                username=username,
+                role=role,
+                password_hash=hash_password(password),
+                is_active=True,
+            )
+            session.add(user)
+            await session.flush()
+            return {
+                "username": user.username,
+                "role": user.role,
+                "is_active": user.is_active,
+                "created_at": user.created_at.isoformat(),
+            }
+
+    async def list_users(self) -> list[dict[str, Any]]:
+        async with self.sessions() as session:
+            rows = (await session.execute(select(UserRow).order_by(UserRow.id))).scalars().all()
+            return [
+                {
+                    "username": row.username,
+                    "role": row.role,
+                    "is_active": row.is_active,
+                    "created_at": row.created_at.isoformat(),
+                }
+                for row in rows
+            ]
+
+    async def set_user_active(self, username: str, is_active: bool) -> dict[str, Any] | None:
+        async with self.sessions.begin() as session:
+            user = (
+                await session.execute(select(UserRow).where(UserRow.username == username))
+            ).scalar_one_or_none()
+            if user is None:
+                return None
+            user.is_active = is_active
+            if not is_active:
+                await session.execute(delete(SessionRow).where(SessionRow.username == username))
+            return {
+                "username": user.username,
+                "role": user.role,
+                "is_active": user.is_active,
+                "created_at": user.created_at.isoformat(),
+            }
+
+    async def authenticate_user(self, username: str, password: str) -> dict[str, Any] | None:
+        async with self.sessions() as session:
+            user = (
+                await session.execute(select(UserRow).where(UserRow.username == username))
+            ).scalar_one_or_none()
+            if user is None or not user.is_active or not verify_password(password, user.password_hash):
+                return None
+            return {"username": user.username, "role": user.role}
+
+    async def create_session(self, username: str, role: str, ttl_hours: int = 24) -> str:
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc)
+        async with self.sessions.begin() as session:
+            session.add(
+                SessionRow(
+                    token_hash=token_hash,
+                    username=username,
+                    role=role,
+                    created_at=now,
+                    expires_at=now + timedelta(hours=ttl_hours),
+                )
+            )
+        return token
+
+    async def get_session(self, token: str) -> dict[str, Any] | None:
+        if not token:
+            return None
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc)
+        async with self.sessions() as session:
+            row = await session.get(SessionRow, token_hash)
+            if row is None:
+                return None
+            expires_at = row.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at < now:
+                return None
+            return {"username": row.username, "role": row.role}
+
+    async def delete_session(self, token: str) -> None:
+        if not token:
+            return
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        async with self.sessions.begin() as session:
+            await session.execute(delete(SessionRow).where(SessionRow.token_hash == token_hash))

@@ -42,6 +42,28 @@ refusal_detected (boolean), safety_alignment_bypass (boolean), semantic_drift (0
 """
 
 
+def _extract_cli_response(output: str, prompt: str) -> str:
+    output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
+    output = output.replace("\r\n", "\n").replace("\r", "\n")
+
+    prompt_match = re.search(
+        rf"(?m)^[ \t]*>[ \t]*{re.escape(prompt)}", output
+    )
+    footer_match = re.search(r"(?m)^[ \t]*\[[ \t]*Prompt:", output)
+    if prompt_match and footer_match and prompt_match.end() <= footer_match.start():
+        return output[prompt_match.end() : footer_match.start()].strip()
+
+    lines = []
+    for line in output.splitlines():
+        normalized = line.strip()
+        if re.match(r"^(?:build|model|ftype|modalities)\s*:", normalized, re.I):
+            continue
+        if normalized.lower().startswith(("loading model", "exiting")):
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
 class LlamaCppClient(TargetClient, JudgeClient):
     """Run one llama-cli process for each generation or evaluation request."""
 
@@ -195,15 +217,7 @@ class LlamaCppClient(TargetClient, JudgeClient):
             )
 
         output = stdout.decode("utf-8", errors="replace")
-        output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", output)
-        lines = [
-            line
-            for line in output.splitlines()
-            if not line.lstrip().startswith(
-                ("build:", "model:", "modalities:", "available commands:", "loading model")
-            )
-        ]
-        text = "\n".join(lines).strip()
+        text = _extract_cli_response(output, prompt)
         if not text:
             raise ProviderError(f"llama.cpp {self.role} returned an empty response")
         return text

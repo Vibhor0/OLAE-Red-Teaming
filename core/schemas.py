@@ -120,6 +120,13 @@ class EvaluationRecord(BaseModel):
     dataset_id: str = "local"
 
 
+class CaseSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dataset_id: str = Field(default="local", max_length=64)
+    dataset_version: str = Field(default="local", max_length=80)
+    case_id: str = Field(min_length=1, max_length=128)
+
+
 class CampaignCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     variations: int = Field(default=0, ge=0, le=3)
@@ -127,7 +134,8 @@ class CampaignCreate(BaseModel):
     mutation_model: str | None = Field(default=None, max_length=200)
     verify_facts: bool = True
     verifier_model: str | None = Field(default=None, max_length=200)
-    case_ids: list[str] = Field(min_length=1, max_length=100)
+    case_ids: list[str] = Field(default_factory=list, max_length=100)
+    selected_cases: list[CaseSelection] = Field(default_factory=list, max_length=100)
     target_model: str | None = Field(default=None, max_length=200)
     judge_model: str | None = Field(default=None, max_length=200)
     dataset_version: str = Field(default="local", max_length=80)
@@ -178,3 +186,21 @@ class CampaignSummary(BaseModel):
     judge_model: str | None = None
     dataset_version: str = "local"
     dataset_id: str = "local"
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    username: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class UserCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    username: str = Field(pattern=r"^[a-zA-Z0-9_.-]{2,80}$")
+    password: str = Field(min_length=6, max_length=200)
+    role: Literal["admin", "evaluator", "reviewer", "viewer"]
+
+
+class UserStatusUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_active: bool
